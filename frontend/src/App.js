@@ -9,7 +9,7 @@ function App() {
   const [generatedHtml, setGeneratedHtml] = useState('');
   const [isGenerating, setIsGenerating] = useState(false);
   const [activeTab, setActiveTab] = useState('preview');
-  const [selectedModel, setSelectedModel] = useState('llama');
+  const [selectedModel, setSelectedModel] = useState('qwen');
   const [history, setHistory] = useState(() => {
     const saved = localStorage.getItem('htmlGenerationHistory');
     return saved ? JSON.parse(saved) : [];
@@ -196,14 +196,9 @@ useEffect(() => {
                   {/* Model Selector and Generate Button */}
                   <div className="flex gap-3 items-center">
                     {/* Model Selector Dropdown */}
-                    <select
-                      value={selectedModel}
-                      onChange={(e) => setSelectedModel(e.target.value)}
-                      className="px-3 py-2 rounded-xl bg-gray-100 border border-gray-300 text-gray-700 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-indigo-500/50 cursor-pointer hover:bg-gray-50 transition-colors"
-                    >
-                      <option value="llama">🦙 Llama</option>
-                      <option value="mixtral">🌀 GPT</option>
-                      <option value="gemma">✨ Qwen</option>
+                    <select value={selectedModel} onChange={(e) => setSelectedModel(e.target.value)} ...>
+                      <option value="qwen">Qwen 3.8 27B</option>
+                      <option value="gpt">GPT-OSS 120B</option>
                     </select>
                     
                     <button
