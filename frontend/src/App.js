@@ -7,11 +7,8 @@ const apiUrl = (process.env.REACT_APP_API_URL || 'http://localhost:8000').replac
 
 // Must match the backend's model_mapping keys exactly
 const VALID_MODELS = [
-  'glm',
-  'particle',
   'nemotron',
-  'gemma',
-  'lightning'
+  'flint',
 ];
 const GENERATION_TIMEOUT_MS = 5 * 60 * 1000; // 5 minutes
 
@@ -26,7 +23,7 @@ function App() {
   const [isGenerating, setIsGenerating] = useState(false);
   const [elapsed, setElapsed] = useState(0);
   const [activeTab, setActiveTab] = useState('preview');
-  const [selectedModel, setSelectedModel] = useState('glm');
+  const [selectedModel, setSelectedModel] = useState('nemotron');
   const [toast, setToast] = useState(null);
   const [history, setHistory] = useState(() => {
     // Guarded read: corrupted storage would otherwise crash the app on load
@@ -280,11 +277,9 @@ function App() {
                       onChange={(e) => setSelectedModel(e.target.value)}
                       className="px-3 py-2 rounded-xl bg-gray-100 border border-gray-300 text-gray-700 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-indigo-500/50 cursor-pointer hover:bg-gray-50 transition-colors"
                     >
-                      <option value="glm">GLM 5.3 (Free)</option>
-                      <option value="particle">Particle-1 (Free)</option>
-                      <option value="nemotron">Nemotron 3 Ultra (Free)</option>
-                      <option value="gemma">Gemma 4 31B (Free)</option>
-                      <option value="lightning">Nemotron 3.5 Lightning (Free)</option>
+                      <option value="nemotron">Nemotron 3.5 Super VL (Free)</option>
+                      <option value="flint">Flint 1.1 (Free)</option>
+
                     </select>
 
                     <button
