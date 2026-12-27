@@ -1,75 +1,133 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { marked } from 'marked';
 
-const apiUrl =process.env.REACT_APP_API_URL;
+// Backend base URL. On Vercel set REACT_APP_API_URL to your Space URL,
+// e.g. https://name-codecraft.hf.space (no trailing slash, no /generate).
+// Falls back to localhost for local development.
+const apiUrl = (process.env.REACT_APP_API_URL || 'http://localhost:8000').replace(/\/+$/, '');
+
+// Must match the backend's model_mapping keys exactly
+const VALID_MODELS = ['qwen', 'gpt'];
+const GENERATION_TIMEOUT_MS = 5 * 60 * 1000; // 5 minutes
+
+// Escape untrusted text before embedding it in the error markup shown in the iframe
+const escapeHtml = (str) =>
+  String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
 function App() {
   // State for HTML generation
   const [prompt, setPrompt] = useState('');
   const [generatedHtml, setGeneratedHtml] = useState('');
   const [isGenerating, setIsGenerating] = useState(false);
+  const [elapsed, setElapsed] = useState(0);
   const [activeTab, setActiveTab] = useState('preview');
   const [selectedModel, setSelectedModel] = useState('qwen');
+  const [toast, setToast] = useState(null);
   const [history, setHistory] = useState(() => {
-    const saved = localStorage.getItem('htmlGenerationHistory');
-    return saved ? JSON.parse(saved) : [];
+    // Guarded read: corrupted storage would otherwise crash the app on load
+    try {
+      const saved = localStorage.getItem('htmlGenerationHistory');
+      return saved ? JSON.parse(saved) : [];
+    } catch {
+      return [];
+    }
   });
-  
- // Refs
-const iframeRef = useRef(null);
 
-// Save history to localStorage whenever it changes
-useEffect(() => {
-  localStorage.setItem('htmlGenerationHistory', JSON.stringify(history));
-}, [history]);
+  const abortRef = useRef(null);
 
-// Update iframe preview when HTML changes - FIXED VERSION
-useEffect(() => {
-  if (iframeRef.current && generatedHtml) {
-    // Using srcDoc instead of document.write for better reliability
-    iframeRef.current.srcDoc = generatedHtml;
-  }
-}, [generatedHtml, activeTab]);
+  // Persist history. Guarded write: large apps can exceed the ~5MB quota,
+  // so on failure keep only the newest entries instead of crashing.
+  useEffect(() => {
+    try {
+      localStorage.setItem('htmlGenerationHistory', JSON.stringify(history));
+    } catch {
+      try {
+        localStorage.setItem('htmlGenerationHistory', JSON.stringify(history.slice(0, 5)));
+      } catch {
+        /* persistence unavailable - keep running without it */
+      }
+    }
+  }, [history]);
+
+  // Elapsed-seconds counter shown on the button while generating
+  useEffect(() => {
+    if (!isGenerating) return;
+    setElapsed(0);
+    const timer = setInterval(() => setElapsed((s) => s + 1), 1000);
+    return () => clearInterval(timer);
+  }, [isGenerating]);
+
+  // Abort any in-flight request when the component unmounts
+  useEffect(() => () => {
+    if (abortRef.current) abortRef.current.abort();
+  }, []);
+
+  // Auto-hide the toast after 2.5s
+  useEffect(() => {
+    if (!toast) return;
+    const t = setTimeout(() => setToast(null), 2500);
+    return () => clearTimeout(t);
+  }, [toast]);
 
   // Handle HTML generation
   const handleGenerate = async () => {
-    if (!prompt.trim()) return;
-    
+    // Guard also blocks Ctrl+Enter spam while a request is already running
+    if (!prompt.trim() || isGenerating) return;
+
     setIsGenerating(true);
     setGeneratedHtml('');
-    
+    setActiveTab('preview');
+
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const timeout = setTimeout(() => controller.abort(), GENERATION_TIMEOUT_MS);
+
     try {
       const response = await fetch(`${apiUrl}/generate`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ 
+        body: JSON.stringify({
           prompt: prompt,
-          model: selectedModel
+          model: selectedModel,
         }),
+        signal: controller.signal,
       });
-      
+
+      // HTTP errors (400/500) used to fall through and get saved into history
+      if (!response.ok) {
+        const err = await response.json().catch(() => ({}));
+        throw new Error(err.detail || `Request failed (${response.status})`);
+      }
+
       const data = await response.json();
-      const html = data.code || data.html || data.result || '<div class="error">No HTML generated</div>';
+      const html = data.code;
+      if (!html) throw new Error('Backend returned no generated code');
+
       setGeneratedHtml(html);
-      
-      // Save to history
+
+      // Save to history - only genuine successes reach this point
       const newHistoryItem = {
         id: Date.now(),
         prompt: prompt,
         html: html,
         model: selectedModel,
-        timestamp: new Date().toISOString()
+        timestamp: new Date().toISOString(),
       };
-      setHistory(prev => [newHistoryItem, ...prev].slice(0, 20));
-      
+      setHistory((prev) => [newHistoryItem, ...prev].slice(0, 20));
     } catch (error) {
       console.error('Generation error:', error);
+      let message = error instanceof Error ? error.message : 'Unknown error';
+      if (error && error.name === 'AbortError') {
+        message =
+          'Request timed out after 5 minutes. The backend may be sleeping (cold start) or overloaded - please try again.';
+      }
       const errorHtml = `<div style="padding: 2rem; text-align: center; color: #dc2626;">
         <h2>Generation Failed</h2>
-        <p>${error instanceof Error ? error.message : 'Unknown error'}</p>
+        <p>${escapeHtml(message)}</p>
       </div>`;
       setGeneratedHtml(errorHtml);
     } finally {
+      clearTimeout(timeout);
+      abortRef.current = null;
       setIsGenerating(false);
     }
   };
@@ -77,7 +135,7 @@ useEffect(() => {
   // Download HTML file
   const handleDownload = () => {
     if (!generatedHtml) return;
-    
+
     const blob = new Blob([generatedHtml], { type: 'text/html' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -89,21 +147,36 @@ useEffect(() => {
     URL.revokeObjectURL(url);
   };
 
-  // Copy to clipboard
+  // Copy to clipboard (with fallback for non-secure contexts)
   const handleCopy = async () => {
     if (!generatedHtml) return;
     try {
-      await navigator.clipboard.writeText(generatedHtml);
-      alert('HTML copied to clipboard!');
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(generatedHtml);
+      } else {
+        const ta = document.createElement('textarea');
+        ta.value = generatedHtml;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+      }
+      setToast('HTML copied to clipboard');
     } catch (err) {
       console.error('Copy failed:', err);
+      setToast('Copy failed - select the code manually in the Code tab');
     }
   };
 
   // Load history item
   const loadFromHistory = (item) => {
     setPrompt(item.prompt);
-    setGeneratedHtml(item.html);
+    setGeneratedHtml(item.html || '');
+    if (VALID_MODELS.includes(item.model)) {
+      setSelectedModel(item.model); // old entries with removed model names are ignored
+    }
     setActiveTab('preview');
   };
 
@@ -118,14 +191,14 @@ useEffect(() => {
   // Delete single history item
   const deleteHistoryItem = (id, e) => {
     e.stopPropagation();
-    setHistory(prev => prev.filter(item => item.id !== id));
+    setHistory((prev) => prev.filter((item) => item.id !== id));
   };
 
   // Example prompts
   const examplePrompts = [
-    "Create a modern login page with gradient background.",
-    "Build a responsive pricing table with 3 tiers.",
-    "Build a Calculator app."
+    'Create a modern login page with gradient background.',
+    'Build a responsive pricing table with 3 tiers.',
+    'Build a Calculator app.',
   ];
 
   return (
@@ -140,7 +213,7 @@ useEffect(() => {
               </svg>
             </div>
             <span className="text-xl font-bold tracking-tight text-gray-900">
-              CodeCraft AI<span className="text-indigo-600"> Turn ideas into applications</span>
+              CodeCraft AI<span className="hidden md:inline text-indigo-600"> Turn ideas into applications</span>
             </span>
           </div>
         </div>
@@ -161,9 +234,9 @@ useEffect(() => {
           </p>
         </div>
 
-        <div className="flex gap-6">
+        <div className="flex flex-col lg:flex-row gap-6">
           {/* Main Content Area */}
-          <div className="flex-1">
+          <div className="flex-1 min-w-0">
             {/* Prompt Input Area */}
             <div className="mb-8">
               <div className="bg-white rounded-2xl border border-gray-200 p-1 shadow-lg">
@@ -180,7 +253,7 @@ useEffect(() => {
                   className="w-full bg-transparent rounded-xl px-5 py-4 text-gray-900 placeholder-gray-400 focus:outline-none resize-none text-base"
                   rows={3}
                 />
-                <div className="flex justify-between items-center px-4 pb-3">
+                <div className="flex flex-wrap justify-between items-center gap-3 px-4 pb-3">
                   <div className="flex gap-2 flex-wrap">
                     {examplePrompts.map((example, idx) => (
                       <button
@@ -192,15 +265,19 @@ useEffect(() => {
                       </button>
                     ))}
                   </div>
-                  
+
                   {/* Model Selector and Generate Button */}
                   <div className="flex gap-3 items-center">
                     {/* Model Selector Dropdown */}
-                    <select value={selectedModel} onChange={(e) => setSelectedModel(e.target.value)} ...>
+                    <select
+                      value={selectedModel}
+                      onChange={(e) => setSelectedModel(e.target.value)}
+                      className="px-3 py-2 rounded-xl bg-gray-100 border border-gray-300 text-gray-700 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-indigo-500/50 cursor-pointer hover:bg-gray-50 transition-colors"
+                    >
                       <option value="qwen">Qwen 3.8 27B</option>
                       <option value="gpt">GPT-OSS 120B</option>
                     </select>
-                    
+
                     <button
                       onClick={handleGenerate}
                       disabled={isGenerating || !prompt.trim()}
@@ -213,7 +290,7 @@ useEffect(() => {
                               <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
                               <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
                             </svg>
-                            Generating...
+                            Generating... {elapsed}s
                           </>
                         ) : (
                           <>
@@ -291,11 +368,10 @@ useEffect(() => {
                   {activeTab === 'preview' ? (
                     <div className="h-[500px] bg-white rounded-2xl overflow-hidden">
                       <iframe
-                          ref={iframeRef}
-                          title="Preview"
-                          className="w-full h-full border-0"
-                          sandbox="allow-same-origin allow-scripts allow-popups allow-forms allow-modals allow-downloads"
-                          srcDoc={generatedHtml}
+                        title="Preview"
+                        className="w-full h-full border-0"
+                        sandbox="allow-scripts allow-forms allow-popups allow-modals allow-downloads"
+                        srcDoc={generatedHtml}
                       />
                     </div>
                   ) : (
@@ -311,7 +387,8 @@ useEffect(() => {
                 <div className="flex justify-center mt-6">
                   <button
                     onClick={handleGenerate}
-                    className="px-6 py-2.5 rounded-xl bg-gray-100 border border-gray-300 text-gray-700 hover:text-indigo-600 hover:border-indigo-300 transition-all flex items-center gap-2"
+                    disabled={isGenerating}
+                    className="px-6 py-2.5 rounded-xl bg-gray-100 border border-gray-300 text-gray-700 hover:text-indigo-600 hover:border-indigo-300 transition-all flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
                   >
                     <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                       <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
@@ -324,8 +401,8 @@ useEffect(() => {
           </div>
 
           {/* History Sidebar */}
-          <div className="w-80 flex-shrink-0">
-            <div className="bg-white rounded-2xl border border-gray-200 shadow-lg sticky top-24">
+          <div className="w-full lg:w-80 flex-shrink-0">
+            <div className="bg-white rounded-2xl border border-gray-200 shadow-lg lg:sticky lg:top-24">
               <div className="p-4 border-b border-gray-200 flex justify-between items-center">
                 <h3 className="font-semibold text-gray-900 flex items-center gap-2">
                   <svg className="w-5 h-5 text-indigo-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -384,6 +461,13 @@ useEffect(() => {
           </div>
         </div>
       </main>
+
+      {/* Toast notification */}
+      {toast && (
+        <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-xl bg-gray-900 text-white text-sm shadow-xl animate-fadeInUp">
+          {toast}
+        </div>
+      )}
 
       {/* Custom CSS */}
       <style>{`
