@@ -6,7 +6,13 @@ import React, { useState, useRef, useEffect } from 'react';
 const apiUrl = (process.env.REACT_APP_API_URL || 'http://localhost:8000').replace(/\/+$/, '');
 
 // Must match the backend's model_mapping keys exactly
-const VALID_MODELS = ['qwen', 'gpt'];
+const VALID_MODELS = [
+  'glm',
+  'particle',
+  'nemotron',
+  'gemma',
+  'lightning'
+];
 const GENERATION_TIMEOUT_MS = 5 * 60 * 1000; // 5 minutes
 
 // Escape untrusted text before embedding it in the error markup shown in the iframe
